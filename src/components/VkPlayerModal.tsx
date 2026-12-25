@@ -1,14 +1,16 @@
 import {
+  AlertCircle,
   ArrowLeft,
   Bookmark,
   Check,
   ExternalLink,
+  Pause,
+  Play,
   RefreshCw,
   Search,
   SkipForward,
-  AlertCircle,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Movie } from '../types/cinema';
 import { formatDuration } from '../utils/time';
 import { buildVkEmbedUrl, buildVkSearchUrl, buildVkWatchUrl } from '../utils/vk';
@@ -22,6 +24,14 @@ interface VkPlayerModalProps {
   onClose: () => void;
   onNextMovie: () => void;
 }
+
+type VkPlayerController = {
+  play: () => void;
+  pause: () => void;
+  getState?: () => string;
+  on?: (event: string, callback: (...args: unknown[]) => void) => void;
+  off?: (event: string, callback: (...args: unknown[]) => void) => void;
+};
 
 export function VkPlayerModal({
   movie,
@@ -38,7 +48,14 @@ export function VkPlayerModal({
   });
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'slow'>('loading');
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [statusToast, setStatusToast] = useState<'paused' | 'playing' | null>(null);
+
   const backBtnRef = useRef<HTMLButtonElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const playerRef = useRef<VkPlayerController | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const isPlayingRef = useRef(true);
 
   const activeSource = movie.sources[sourceIndex] ?? movie.sources[0];
 
@@ -48,6 +65,109 @@ export function VkPlayerModal({
   );
   const watchUrl = useMemo(() => buildVkWatchUrl(activeSource), [activeSource]);
   const searchUrl = useMemo(() => buildVkSearchUrl(movie.title, movie.year), [movie.title, movie.year]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  const showToast = useCallback((next: 'paused' | 'playing') => {
+    setStatusToast(next);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setStatusToast(null);
+    }, 1150);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const sendFallbackPostMessage = useCallback((method: 'play' | 'pause') => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const origin = `https://${activeSource.embedHost ?? 'vkvideo.ru'}`;
+    try {
+      win.postMessage(JSON.stringify({ method }), origin);
+      win.postMessage({ method }, '*');
+    } catch {
+      // Ignore cross-origin postMessage restrictions
+    }
+  }, [activeSource.embedHost]);
+
+  const sendPlay = useCallback(() => {
+    if (playerRef.current) {
+      try {
+        playerRef.current.play();
+      } catch {
+        sendFallbackPostMessage('play');
+      }
+    } else {
+      sendFallbackPostMessage('play');
+    }
+    setIsPlaying(true);
+    isPlayingRef.current = true;
+    showToast('playing');
+  }, [sendFallbackPostMessage, showToast]);
+
+  const sendPause = useCallback(() => {
+    if (playerRef.current) {
+      try {
+        playerRef.current.pause();
+      } catch {
+        sendFallbackPostMessage('pause');
+      }
+    } else {
+      sendFallbackPostMessage('pause');
+    }
+    setIsPlaying(false);
+    isPlayingRef.current = false;
+    showToast('paused');
+  }, [sendFallbackPostMessage, showToast]);
+
+  const togglePlayPause = useCallback(() => {
+    const apiState = playerRef.current?.getState?.();
+    if (apiState === 'playing') {
+      sendPause();
+      return;
+    }
+    if (apiState === 'paused' || apiState === 'unstarted' || apiState === 'ended') {
+      sendPlay();
+      return;
+    }
+    if (isPlayingRef.current) {
+      sendPause();
+    } else {
+      sendPlay();
+    }
+  }, [sendPause, sendPlay]);
+
+  const initVkPlayer = useCallback(() => {
+    const iframe = iframeRef.current;
+    if (!iframe) return;
+    setLoadState('ready');
+    setIsPlaying(true);
+
+    try {
+      if (window.VK?.VideoPlayer) {
+        const instance = window.VK.VideoPlayer(iframe);
+        playerRef.current = instance;
+        instance.on?.('started', () => setIsPlaying(true));
+        instance.on?.('resumed', () => setIsPlaying(true));
+        instance.on?.('paused', () => setIsPlaying(false));
+        instance.on?.('ended', () => setIsPlaying(false));
+      } else {
+        playerRef.current = null;
+      }
+    } catch {
+      playerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     backBtnRef.current?.focus();
@@ -65,6 +185,7 @@ export function VkPlayerModal({
   }, [movie.id, activeSource.id, onSelectSource]);
 
   useEffect(() => {
+    playerRef.current = null;
     setLoadState('loading');
     const timer = window.setTimeout(() => {
       setLoadState((prev) => (prev === 'loading' ? 'slow' : prev));
@@ -72,18 +193,90 @@ export function VkPlayerModal({
     return () => window.clearTimeout(timer);
   }, [embedUrl, reloadNonce]);
 
+  // Remote control media keys & desktop shortcuts
   useEffect(() => {
     const handleKeys = (e: KeyboardEvent) => {
-      if (e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') {
+      const key = e.key;
+      const code = e.keyCode;
+
+      // Play/Pause toggle (standard + Samsung Tizen / LG webOS / Android TV keyCodes)
+      if (
+        key === 'MediaPlayPause' ||
+        code === 179 ||
+        code === 10252 ||
+        key === 'p' ||
+        key === 'P' ||
+        key === 'з' ||
+        key === 'З'
+      ) {
+        e.preventDefault();
+        togglePlayPause();
+        return;
+      }
+
+      // Dedicated Pause / Stop remote buttons
+      if (key === 'MediaPause' || key === 'Pause' || code === 19 || key === 'MediaStop' || code === 413) {
+        e.preventDefault();
+        sendPause();
+        return;
+      }
+
+      // Dedicated Play remote button
+      if (key === 'MediaPlay' || code === 415 || code === 10253) {
+        e.preventDefault();
+        sendPlay();
+        return;
+      }
+
+      // Spacebar outside focused interactive controls toggles playback
+      if (key === ' ') {
+        const active = document.activeElement as HTMLElement | null;
+        const isButton = active && (active.tagName === 'BUTTON' || active.tagName === 'A');
+        if (!isButton) {
+          e.preventDefault();
+          togglePlayPause();
+          return;
+        }
+      }
+
+      if (key === 'f' || key === 'F' || key === 'а' || key === 'А') {
         onToggleFavorite(movie.id);
       }
-      if ((e.key === 'm' || e.key === 'M' || e.key === 'ь' || e.key === 'Ь') && movie.sources.length > 1) {
+      if ((key === 'm' || key === 'M' || key === 'ь' || key === 'Ь') && movie.sources.length > 1) {
         setSourceIndex((prev) => (prev + 1) % movie.sources.length);
       }
     };
+
     window.addEventListener('keydown', handleKeys);
     return () => window.removeEventListener('keydown', handleKeys);
-  }, [movie.id, movie.sources.length, onToggleFavorite]);
+  }, [movie.id, movie.sources.length, onToggleFavorite, sendPause, sendPlay, togglePlayPause]);
+
+  // OS-level Media Session API (for Smart TVs & Bluetooth remotes routing media keys via OS)
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    try {
+      ms.metadata = new MediaMetadata({
+        title: movie.title,
+        artist: movie.director,
+        album: 'mandarin.tv',
+      });
+      ms.playbackState = isPlaying ? 'playing' : 'paused';
+      ms.setActionHandler('play', sendPlay);
+      ms.setActionHandler('pause', sendPause);
+    } catch {
+      // Some TV browsers expose partial MediaSession implementations
+    }
+
+    return () => {
+      try {
+        ms.setActionHandler('play', null);
+        ms.setActionHandler('pause', null);
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+  }, [isPlaying, movie.director, movie.title, sendPause, sendPlay]);
 
   return (
     <div className="player-overlay" role="dialog" aria-modal="true" aria-label={`Просмотр: ${movie.title}`}>
@@ -110,6 +303,17 @@ export function VkPlayerModal({
         </div>
 
         <div className="player-actions-top">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            data-focusable="true"
+            onClick={togglePlayPause}
+            style={{ padding: '10px 16px' }}
+          >
+            {isPlaying ? <Pause size={16} /> : <Play size={16} fill="currentColor" />}
+            {isPlaying ? 'Пауза' : 'Продолжить'}
+          </button>
+
           <button
             type="button"
             className="btn btn-secondary"
@@ -148,14 +352,31 @@ export function VkPlayerModal({
 
       <div className="player-stage">
         <iframe
+          ref={iframeRef}
           key={`${activeSource.id}-${reloadNonce}`}
           className="player-iframe"
           src={embedUrl}
           title={`${movie.title} — VK Video`}
           allow="autoplay; encrypted-media; fullscreen; picture-in-picture; screen-wake-lock"
           allowFullScreen
-          onLoad={() => setLoadState('ready')}
+          onLoad={initVkPlayer}
         />
+
+        {statusToast && (
+          <div className="player-toast" role="status" aria-live="polite">
+            {statusToast === 'paused' ? (
+              <>
+                <Pause size={20} strokeWidth={2.4} />
+                <span>Пауза</span>
+              </>
+            ) : (
+              <>
+                <Play size={20} fill="currentColor" strokeWidth={2.2} />
+                <span>Воспроизведение</span>
+              </>
+            )}
+          </div>
+        )}
 
         {loadState === 'loading' && (
           <div className="player-state-cover">
@@ -251,6 +472,9 @@ export function VkPlayerModal({
         </div>
 
         <div className="hint-bar" aria-hidden="true">
+          <span className="hint-key">
+            <span className="kbd">Play/Pause</span> Пауза
+          </span>
           <span className="hint-key">
             <span className="kbd">Esc</span> Назад
           </span>
