@@ -1,0 +1,41 @@
+:root {
+  /* Palette — Тёплый зимний кинозал */
+  --bg-canvas: #090e0c;
+  --bg-surface: #0d1210;
+  --bg-elevated: #141b18;
+  --bg-card: #121815;
+  --bg-glass: rgba(13, 18, 16, 0.82);
+
+  --ink-primary: #f8f3ea;
+  --ink-secondary: rgba(240, 234, 222, 0.72);
+  --ink-muted: rgba(220, 214, 200, 0.52);
+
+  --accent-mandarin: #f5721e;
+  --accent-mandarin-bright: #ff8c3a;
+  --accent-mandarin-soft: rgba(245, 114, 30, 0.16);
+  --accent-mandarin-border: rgba(255, 140, 58, 0.48);
+
+  --accent-gold: #f0b050;
+  --accent-pine: #22352c;
+  --border-subtle: rgba(248, 243, 234, 0.09);
+  --border-strong: rgba(248, 243, 234, 0.18);
+
+  /* Typography */
+  --font-display: 'Cormorant Garamond', Georgia, serif;
+  --font-sans: 'Manrope', -apple-system, BlinkMacSystemFont, sans-serif;
+
+  /* Motion (emil-design-eng curves) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --duration-press: 130ms;
+  --duration-fast: 180ms;
+  --duration-ui: 240ms;
+  --duration-modal: 280ms;
+
+  /* Layout */
+  --nav-height: 76px;
+  --gutter: clamp(20px, 4.2vw, 68px);
+  --radius-card: 14px;
+  --radius-panel: 18px;
+  --radius-pill: 999px;
+}
